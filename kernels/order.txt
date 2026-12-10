@@ -1,0 +1,4 @@
+# Kernel order for tables and plots (one name per line = file name without extension).
+# Add each new kernel at the bottom. Empty .cu files are skipped.
+cublas
+naive
