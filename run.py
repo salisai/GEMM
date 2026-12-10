@@ -1,4 +1,4 @@
-"""Run a GEMM kernel on one Modal H100 and update results/results.csv, plots/progress.png and README.md.
+"""Run a GEMM kernel on one Modal H100 and save NEW results/<kernel>.csv and plots/<kernel>.png, and append its README section (never overwrites).
 
     modal run run.py --kernel naive        # cuBLAS is always timed and profiled next to it
     modal run run.py --kernel cublas
@@ -165,22 +165,22 @@ def bench(kernel: str, run_id: str):
 
 @app.local_entrypoint()
 def main(kernel: str = "cublas"):
-    res = bench.remote(kernel, datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S"))
+    run_id = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+    res = bench.remote(kernel, run_id)
     print(res["log"])
     if res["rc"] != 0:
         print(f"bench failed (exit {res['rc']}), nothing saved")
         return
-
-    csv_path = ROOT / "results" / "results.csv"
-    csv_path.parent.mkdir(exist_ok=True)
-    lines = res["csv"].strip().splitlines()
-    new = not csv_path.exists() or csv_path.stat().st_size == 0
-    with open(csv_path, "a", newline="") as fh:
-        fh.write("\n".join(lines if new else lines[1:]) + "\n")
     for k, md in res["tables"].items():
         print(f"\n===== {k} =====\n{md}")
 
     sys.path.insert(0, str(ROOT))
     import bench as b
-    b.plot()
-    b.update_readme(res["tables"])
+    # new files every run, never overwrite: results/<kernel>.csv, plots/<kernel>.png (+ _<run_id> if taken)
+    # the plot shows only this kernel's bars; cuBLAS appears as the % in the labels
+    csv_path = b.new_path(b.RESULTS_DIR, kernel, ".csv", run_id)
+    csv_path.write_text(res["csv"].strip() + "\n", encoding="utf-8")
+    print(f"saved {csv_path.relative_to(ROOT)}")
+    plot_path = b.new_path(b.PLOTS_DIR, kernel, ".png", run_id)
+    b.plot(plot_path, kernel, csv_path)
+    b.add_to_readme(res["tables"], plot_path)

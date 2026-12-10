@@ -23,7 +23,7 @@ Write BF16 GEMM kernels for the H100 step by step, from a naive kernel up to cuB
 gemm = lambda A, B: torch.matmul(A, B)
 ```
 
-![progress](plots/progress.png)
+![progress](plots/cublas.png)
 
 
 <!-- TABLES:cublas:START -->
@@ -70,3 +70,64 @@ _ncu runs with `--clock-control none` (clock locking is not allowed on Modal), s
 - **Persistent kernel.** There are 132 blocks, one per SM, and each loops over many output tiles. Each block has 384 threads, which is 3 warpgroups: one loads data with TMA, and two compute with WGMMA. Each block fills about 200 KB of shared memory, so occupancy is low (15%). That is normal for this design.
 - **Power limits the clock.** The SM clock drops from 1980 MHz to a median of 1830 MHz (4096) and 1515 MHz (8192), with `SwPowerCap`. This is why 8192 gets fewer TFLOPS than 4096: the kernel is the same kind, but the GPU runs slower.
 - **Round 1 is the fastest round, not the slowest** (4096: 0.178 ms, then 0.184, 0.191, 0.193). Compile time and first-call costs are already excluded before round 1. What changes between rounds is that the GPU heats up and hits its power cap. Dropping round 1 therefore gives the **steady-state** speed. cuBLAS and each kernel are timed alternately, so % of cuBLAS stays fair.
+
+---
+
+## Kernel 1: `naive`
+
+**Idea:** The simplest possible GEMM. Each thread computes one element of C: a loop over K that loads one value of A and one of B from global memory, converts both to float and does one FMA. There is no shared memory, no data reuse inside the kernel and no Tensor Cores. It is the starting point that every later kernel is measured against.
+
+**Code:** [kernels/naive.cu](kernels/naive.cu). The kernel, launched with 32×32 thread blocks (`threadIdx.x` → column, so a warp reads 32 neighbouring B values and one broadcast A value):
+
+```cpp
+int row = blockIdx.y * blockDim.y + threadIdx.y;
+int col = blockIdx.x * blockDim.x + threadIdx.x;
+if(row < M && col < N){
+    float sum = 0.0f;                                        // FP32 accumulate
+    for (int k = 0; k < K; ++k){
+        float a_value = __bfloat162float(A[row * K + k]);    // bf16 -> float
+        float b_value = __bfloat162float(B[k * N + col]);
+        sum += a_value * b_value;
+    }
+    C[row * N + col] = __float2bfloat16(alpha * sum);       // float -> bf16 once
+}
+```
+
+![naive](plots/naive.png)
+
+<!-- TABLES:naive:START -->
+| kernel | size | ms | TFLOPS | % of cuBLAS | max_rel_err |
+|---|---:|---:|---:|---:|---:|
+| `naive` | 4096 | 29.9926 | 4.6 | 0.6% | 2.525e-03 |
+| `naive` | 8192 | 235.3607 | 4.7 | 0.6% | 2.426e-03 |
+
+**GPU while timing** (NVML, sampled every ~5 ms during the kept rounds)
+
+| timed | SM clock min / median (MHz) | power max (W) | temp max (°C) | throttle reasons |
+|---|---:|---:|---:|---|
+| `naive 4096` | 1800 / 1965 | 517 | 39 | SwPowerCap |
+| `naive 8192` | 1515 / 1980 | 509 | 42 | SwPowerCap |
+**Nsight Compute: how busy** (% of peak)
+
+| kernel | size | SM | Tensor pipe | Memory | DRAM | L2 hit | Occupancy | FLOP / DRAM byte |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `naive` | 4096 | 54.6 | 0.0 | 54.6 | 2.1 | 64.1 | 100.0 | 64 |
+| `naive` | 8192 | 55.5 | 0.0 | 55.5 | 4.4 | 49.0 | 99.9 | 32 |
+
+**Nsight Compute: launch and stalls**
+
+| kernel | size | GPU kernel name | time (µs) | SM clock (MHz) | regs/thread | smem/block (KB) | grid × block | top 3 stalls (warps per issued instr) |
+|---|---:|---|---:|---:|---:|---:|---|---|
+| `naive` | 4096 | `naiveGEMM(const __nv_bfloat16 *, const __nv_bfloat16 *, _...` | 29903.8 | 1995 | 25 | 0 | 16384 × 1024 | long_scoreboard 17.2, not_selected 3.8, wait 2.2 |
+| `naive` | 8192 | `naiveGEMM(const __nv_bfloat16 *, const __nv_bfloat16 *, _...` | 235180.2 | 1995 | 25 | 0 | 65536 × 1024 | long_scoreboard 16.8, not_selected 3.4, lg_throttle 2.5 |
+
+
+_ncu runs with `--clock-control none` (clock locking is not allowed on Modal), so ncu times are not the official times._
+<!-- TABLES:naive:END -->
+
+4.6–4.7 TFLOPS, only **0.6% of cuBLAS** (about 166× slower), but correct (max_rel_err 2.5e-3).
+- **No Tensor Cores:** Tensor pipe is **0%**. Every multiply is a plain FP32 FMA on the CUDA cores, whose peak is only about 67 TFLOPS, against 989 TFLOPS for BF16 Tensor Cores.
+- **Starved by loads, not by DRAM:** DRAM is only **2–4%** busy, so HBM bandwidth is not the limit. The top stall is **long_scoreboard (~17 warps per issued instruction)**, which means warps sit waiting for their global loads to come back from L1/L2. Each FMA needs **two loads**, and the same A row and B column are re-read by thousands of threads through the cache (L2 hit 64% / 49%). That is why the Memory pipe is ~55% busy while the SM does very little math.
+- **Occupancy 100% doesn't help:** there are plenty of warps (25 regs/thread, no shared memory), but all of them wait on the same kind of load, so more warps can't hide the latency.
+- **Same speed at both sizes (4.6 vs 4.7 TFLOPS):** the kernel is limited by per-FMA load latency, which doesn't change with size. 8192 has a lower L2 hit rate (49%) and twice the DRAM traffic per FLOP (32 vs 64 FLOP/B), but DRAM is still nearly idle.
+- The GPU was not the limit: the SM clock median was 1965–1980 MHz and power stayed around 510 W. Note that cuBLAS was ~5% faster in this run than in its own baseline run (761 vs 722 TFLOPS at 4096). That is normal run-to-run variance on a shared Modal GPU, and why cuBLAS is always timed in the same run.
