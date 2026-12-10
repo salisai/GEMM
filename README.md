@@ -127,6 +127,8 @@ This time the cublas give different TFLOPs because of different machine usage on
 _ncu runs with `--clock-control none` (clock locking is not allowed on Modal), so ncu times are not the official times._
 <!-- TABLES:naive:END -->
 
+--- 
+
 4.6–4.7 TFLOPS, only **0.6% of cuBLAS** (about 166× slower), but correct (max_rel_err 2.5e-3).
 - **No Tensor Cores:** Tensor pipe is **0%**. Every multiply is a plain FP32 FMA on the CUDA cores, whose peak is only about 67 TFLOPS, against 989 TFLOPS for BF16 Tensor Cores.
 - **Starved by loads, not by DRAM:** DRAM is only **2–4%** busy, so HBM bandwidth is not the limit. The top stall is **long_scoreboard (~17 warps per issued instruction)**, which means warps sit waiting for their global loads to come back from L1/L2. Each FMA needs **two loads**, and the same A row and B column are re-read by thousands of threads through the cache (L2 hit 64% / 49%). That is why the Memory pipe is ~55% busy while the SM does very little math.
@@ -134,6 +136,7 @@ _ncu runs with `--clock-control none` (clock locking is not allowed on Modal), s
 - **Same speed at both sizes (4.6 vs 4.7 TFLOPS):** the kernel is limited by per-FMA load latency, which doesn't change with size. 8192 has a lower L2 hit rate (49%) and twice the DRAM traffic per FLOP (32 vs 64 FLOP/B), but DRAM is still nearly idle.
 - The GPU was not the limit: the SM clock median was 1965–1980 MHz and power stayed around 510 W. Note that cuBLAS was ~5% faster in this run than in its own baseline run (761 vs 722 TFLOPS at 4096). That is normal run-to-run variance on a shared Modal GPU, and why cuBLAS is always timed in the same run.
 
+---
 **Why % of cuBLAS (and not raw TFLOPS):**
 
 - **cuBLAS TFLOPS changes between runs:** 721.6 (baseline run) vs 761.2 (this run) at 4096. Each `modal run` can land on a different physical H100, with a different clock and power behaviour.
