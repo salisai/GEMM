@@ -95,6 +95,8 @@ if(row < M && col < N){
 
 ![naive](plots/naive.png)
 
+This time the cublas give different TFLOPs because of different machine usage on modal.com, which i am using. 
+
 <!-- TABLES:naive:START -->
 | kernel | size | ms | TFLOPS | % of cuBLAS | max_rel_err |
 |---|---:|---:|---:|---:|---:|
@@ -131,3 +133,22 @@ _ncu runs with `--clock-control none` (clock locking is not allowed on Modal), s
 - **Occupancy 100% doesn't help:** there are plenty of warps (25 regs/thread, no shared memory), but all of them wait on the same kind of load, so more warps can't hide the latency.
 - **Same speed at both sizes (4.6 vs 4.7 TFLOPS):** the kernel is limited by per-FMA load latency, which doesn't change with size. 8192 has a lower L2 hit rate (49%) and twice the DRAM traffic per FLOP (32 vs 64 FLOP/B), but DRAM is still nearly idle.
 - The GPU was not the limit: the SM clock median was 1965–1980 MHz and power stayed around 510 W. Note that cuBLAS was ~5% faster in this run than in its own baseline run (761 vs 722 TFLOPS at 4096). That is normal run-to-run variance on a shared Modal GPU, and why cuBLAS is always timed in the same run.
+
+**Why % of cuBLAS (and not raw TFLOPS):**
+
+- **cuBLAS TFLOPS changes between runs:** 721.6 (baseline run) vs 761.2 (this run) at 4096. Each `modal run` can land on a different physical H100, with a different clock and power behaviour.
+- **So cuBLAS is the yardstick:** it is timed in the same run, alternating with the kernel on the same GPU. It is 100% by definition, meaning "as fast as cuBLAS on this GPU, right now".
+
+```
+% of cuBLAS = kernel TFLOPS / cuBLAS TFLOPS   (both from the same run)
+```
+
+A faster card speeds up both, so the ratio stays almost the same:
+
+| run | GPU | cuBLAS | naive | % of cuBLAS |
+|---|---|---:|---:|---:|
+| A (example) | slower card | 721 | 4.35 | 0.60% |
+| B (this run) | faster card | 761 | 4.59 | 0.60% |
+
+- **Steadier, not fixed:** a faster clock fully helps a compute-bound kernel like cuBLAS. A kernel that waits on loads, or draws less power and hits the power cap less, may gain less. So the % can still move by 1–2 points between cards.
+- **Rule:** compare kernels by **% of cuBLAS from the same run**, never by raw TFLOPS from different runs.
