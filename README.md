@@ -155,3 +155,51 @@ A faster card speeds up both, so the ratio stays almost the same:
 
 - **Steadier, not fixed:** a faster clock fully helps a compute-bound kernel like cuBLAS. A kernel that waits on loads, or draws less power and hits the power cap less, may gain less. So the % can still move by 1–2 points between cards.
 - **Rule:** compare kernels by **% of cuBLAS from the same run**, never by raw TFLOPS from different runs.
+
+---
+
+## Kernel 2: `tiled`
+
+**Code:** [kernels/tiled.cu](kernels/tiled.cu)
+
+![tiled](plots/tiled.png)
+
+<!-- TABLES:tiled:START -->
+| kernel | size | ms | TFLOPS | % of cuBLAS | max_rel_err |
+|---|---:|---:|---:|---:|---:|
+| `tiled` | 4096 | 16.6413 | 8.3 | 1.1% | 2.525e-03 |
+| `tiled` | 8192 | 131.1844 | 8.4 | 1.2% | 2.426e-03 |
+| `cublas` | 4096 | 0.1855 | 741.0 | 100.0% | 2.525e-03 |
+| `cublas` | 8192 | 1.5605 | 704.6 | 100.0% | 2.426e-03 |
+
+**GPU while timing** (NVML, sampled every ~5 ms during the kept rounds)
+
+| timed | SM clock min / median (MHz) | power max (W) | temp max (°C) | throttle reasons |
+|---|---:|---:|---:|---|
+| `tiled 4096` | 1710 / 1920 | 561 | 56 | SwPowerCap |
+| `tiled 8192` | 1455 / 1980 | 556 | 60 | SwPowerCap |
+| `cublas 4096` | 1710 / 1965 | 508 | 55 | SwPowerCap |
+| `cublas 8192` | 1455 / 1980 | 543 | 60 | SwPowerCap |
+
+**Nsight Compute: how busy** (% of peak)
+
+| kernel | size | SM | Tensor pipe | Memory | DRAM | L2 hit | Occupancy | FLOP / DRAM byte |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `tiled` | 4096 | 74.7 | 1.6 | 95.2 | 8.1 | 77.3 | 99.4 | 31 |
+| `tiled` | 8192 | 74.6 | 1.6 | 95.1 | 15.7 | 65.6 | 99.8 | 16 |
+| `cublas` | 4096 | 90.1 | 94.7 | 69.7 | 30.4 | 73.3 | 14.6 | 768 |
+| `cublas` | 8192 | 93.4 | 96.9 | 94.6 | 29.5 | 70.9 | 14.8 | 796 |
+
+**Nsight Compute: launch and stalls**
+
+| kernel | size | GPU kernel name | time (µs) | SM clock (MHz) | regs/thread | smem/block (KB) | grid × block | top 3 stalls (warps per issued instr) |
+|---|---:|---|---:|---:|---:|---:|---|---|
+| `tiled` | 4096 | `gemm_tiled(const __nv_bfloat16 *, const __nv_bfloat16 *, ...` | 16382.9 | 1995 | 32 | 2 | 65536 × 256 | mio_throttle 11.0, long_scoreboard 7.7, barrier 4.3 |
+| `tiled` | 8192 | `gemm_tiled(const __nv_bfloat16 *, const __nv_bfloat16 *, ...` | 131247.3 | 1994 | 32 | 2 | 262144 × 256 | mio_throttle 10.0, long_scoreboard 9.1, barrier 4.8 |
+| `cublas` | 4096 | `nvjet_tst_256x128_64x4_1x2_h_bz_coopA_NNT` | 175.6 | 1606 | 168 | 208 | 132 × 384 | barrier 6.0, long_scoreboard 3.8, gmma 3.7 |
+| `cublas` | 8192 | `nvjet_tst_320x128_64x3_1x2_h_bz_coopB_NNT` | 1394.7 | 1585 | 168 | 184 | 132 × 384 | gmma 4.8, long_scoreboard 2.8, mio_throttle 2.0 |
+
+<!-- TABLES:tiled:END -->
+
+**Why:** _the bottleneck now, using the tables above._
+

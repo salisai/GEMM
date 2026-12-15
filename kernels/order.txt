@@ -2,3 +2,4 @@
 # Add each new kernel at the bottom. Empty .cu files are skipped.
 cublas
 naive
+tiled
