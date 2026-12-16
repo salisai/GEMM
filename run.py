@@ -6,7 +6,6 @@
 """
 import csv
 import io
-import json
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -45,11 +44,9 @@ NCU_METRICS = [
 ]
 NAN = float("nan")
 
-
 def sh(cmd, **kw):
     p = subprocess.run(cmd, capture_output=True, text=True, **kw)
     return f"$ {' '.join(map(str, cmd))}\n{p.stdout}{p.stderr}", p.returncode
-
 
 def ncu_profile(kernel, S):
     """Profile one call of `kernel` at size S; return {metric: value} for the main (longest) GPU kernel."""
@@ -75,35 +72,23 @@ def ncu_profile(kernel, S):
 
     main = max(data, key=lambda r: num(r, "gpu__time_duration.sum"))
     m = {n: num(main, n) for n in header}
-    m["kernel_name"] = main[col["Kernel Name"]] if "Kernel Name" in col else "?"
     pre, post = "smsp__average_warps_issue_stalled_", "_per_issue_active.ratio"
     stalls = sorted(((n[len(pre):-len(post)], v) for n, v in m.items()
                      if n.startswith(pre) and n.endswith(post) and v == v), key=lambda p: -p[1])
     m["top_stalls"] = ", ".join(f"{n} {v:.1f}" for n, v in stalls[:3]) or "n/a"
     return m, log
 
-
 def f(v, nd=1):
     return "n/a" if v != v else f"{v:.{nd}f}"
 
-
-def tables_md(kernel, rows, tele, ncu):
-    """The four README tables for one kernel, with cuBLAS rows next to it for comparison."""
+def tables_md(kernel, rows, ncu):
+    """The three README tables for one kernel, with cuBLAS rows next to it for comparison."""
     ks = [kernel] if kernel == "cublas" else [kernel, "cublas"]
     L = ["| kernel | size | ms | TFLOPS | % of cuBLAS | max_rel_err |", "|---|---:|---:|---:|---:|---:|"]
     for k in ks:
         for r in (r for r in rows if r["kernel"] == k):
             L.append(f"| `{k}` | {r['M']} | {float(r['ms']):.4f} | {float(r['tflops']):.1f} | "
                      f"{float(r['pct_of_cublas']):.1f}% | {r['max_rel_err']} |")
-    L += ["", "**GPU while timing** (NVML, sampled every ~5 ms during the kept rounds)", "",
-          "| timed | SM clock min / median (MHz) | power max (W) | temp max (°C) | throttle reasons |",
-          "|---|---:|---:|---:|---|"]
-    for k in ks:
-        for S in SIZES:
-            t = tele.get(f"{k} {S}")
-            if t:
-                L.append(f"| `{k} {S}` | {t['sm_clock_min']} / {t['sm_clock_median']} | {t['power_max_w']} | "
-                         f"{t['temp_max_c']} | {t['throttle']} |")
     keys = [(k, S) for k in ks for S in SIZES if ncu.get((k, S))]
     if keys:
         L += ["", "**Nsight Compute: how busy** (% of peak)", "",
@@ -120,22 +105,18 @@ def tables_md(kernel, rows, tele, ncu):
                      f"{f(m.get('sm__warps_active.avg.pct_of_peak_sustained_active', NAN))} | "
                      f"{f(2.0 * S ** 3 / dram, 0) if dram > 0 else 'n/a'} |")
         L += ["", "**Nsight Compute: launch and stalls**", "",
-              "| kernel | size | GPU kernel name | time (µs) | SM clock (MHz) | regs/thread | smem/block (KB) "
+              "| kernel | size | time (µs) | SM clock (MHz) | regs/thread | smem/block (KB) "
               "| grid × block | top 3 stalls (warps per issued instr) |",
-              "|---|---:|---|---:|---:|---:|---:|---|---|"]
+              "|---|---:|---:|---:|---:|---:|---|---|"]
         for k, S in keys:
             m = ncu[(k, S)]
             smem = m.get("launch__shared_mem_per_block_dynamic", 0) + m.get("launch__shared_mem_per_block_static", 0)
-            name = m["kernel_name"] if len(m["kernel_name"]) <= 60 else m["kernel_name"][:57] + "..."
-            L.append(f"| `{k}` | {S} | `{name}` | {f(m.get('gpu__time_duration.sum', NAN) / 1e3)} | "
+            L.append(f"| `{k}` | {S} | {f(m.get('gpu__time_duration.sum', NAN) / 1e3)} | "
                      f"{f(m.get('sm__cycles_elapsed.avg.per_second', NAN) / 1e6, 0)} | "
                      f"{f(m.get('launch__registers_per_thread', NAN), 0)} | {f(smem / 1024, 0)} | "
                      f"{f(m.get('launch__grid_size', NAN), 0)} × {f(m.get('launch__block_size', NAN), 0)} | "
                      f"{m['top_stalls']} |")
-        L += ["", "_ncu runs with `--clock-control none` (clock locking is not allowed on Modal), "
-                  "so ncu times are not the official times._"]
     return "\n".join(L)
-
 
 @app.function(gpu="H100!", volumes={"/cache": cache}, timeout=3600)  # "H100!": never upgraded to an H200
 def bench(kernel: str, run_id: str):
@@ -158,10 +139,8 @@ def bench(kernel: str, run_id: str):
             if not ncu[(k, S)]:
                 log.append(f"ncu failed for {k} {S}:\n{o}")
     rows = list(csv.DictReader(open("/tmp/out/results.csv")))
-    tele = json.loads(Path("/tmp/out/telemetry.json").read_text())
     return {"rc": 0, "log": "\n".join(log), "csv": Path("/tmp/out/results.csv").read_text(),
-            "tables": {k: tables_md(k, rows, tele, ncu) for k in names}}
-
+            "tables": {k: tables_md(k, rows, ncu) for k in names}}
 
 @app.local_entrypoint()
 def main(kernel: str = "cublas"):

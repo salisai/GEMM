@@ -3,3 +3,5 @@
 cublas
 naive
 tiled
+register_tiled
+register_tiled_coalesing
