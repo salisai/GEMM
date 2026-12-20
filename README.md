@@ -162,7 +162,7 @@ A faster card speeds up both, so the ratio stays almost the same:
 
 **Why:** _the bottleneck now, using the tables above._
 
-## Kernel 3: `Register Tiling`
+## Kernel 3: `Horizental Register Tiling`
 Shared memory tiling optimizes data movement from global memory to shared memory. Register tiling further optimzizes data
 movement from shared memory to registers and arithmetic units. 
 
@@ -229,7 +229,7 @@ Extra ncu counters for this day only, to explain the gap (4096, one call). The L
 
 **Next:** cut the L1 work, not just the instructions. Load global memory with full-warp contiguous (vectorized) loads, so 32 threads read one long row segment. Lay out or pad the shared tiles so a warp's stores hit 32 different banks. Give each thread a bigger tile (8 outputs, or a 2D 8×8 register tile) inside a larger block tile (64×64+, 128–256 threads), so each shared-memory wavefront feeds many more FMAs.
 
-## Kernel 4: `Register Tiling but With Better thread mapping`
+## Kernel 4: `Vertical Register Tiling`
 
 **Idea:** (2026-12-16) Same 16×16 tiles, 64 threads and 4 outputs per thread as `register_tiled`, but the **thread mapping is flipped**. The block is now 16 (tx) × 4 (ty), and each thread computes **4 rows × 1 column** (`register_tiled`: 1 row × 4 columns). Neighbouring threads (`tx`) now read neighbouring addresses, both in global memory and in shared memory. Each `tile_B[k][tx]` value read from shared memory feeds 4 FMAs.
 
@@ -289,3 +289,86 @@ Extra ncu counters (4096, one call), the same as for Kernel 3:
 - Not the limit: DRAM (8–24%) and Tensor Cores (still 1.2%, all FP32 FMA). Occupancy is 62% (48 regs/thread, 2-warp blocks).
 
 **Next:** the kernel is still bound by L1/shared memory, so each shared-memory wavefront has to feed more FMAs. Use a 2D register tile per thread (for example 8×8 outputs: each thread loads 8 A + 8 B values per `k` for 64 FMAs) inside a larger block tile (64×64 or 128×128, 256 threads). Load global memory with vectorized loads. Pad the shared tiles (`[16][17]` style) to remove the 2-way store conflict.
+
+
+## Kernel 5: `2d-register-tiling`
+
+**Idea:** Same 16×16 block tile and 64 threads, but the block is now 8×8 and each thread computes a **2×2 patch** of C (Kernel 4: 4×1). For each `k`, a thread reads 2 values of A and 2 of B from shared memory and does 4 FMAs, so each value is used twice. All 64 threads share the tile loads (4 elements each). `As` is padded to `[16][17]`.
+
+**Code:** [kernels/2d-register-tiling.cu](kernels/2d-register-tiling.cu)
+
+![2d-register-tiling](plots/2d-register-tiling.png)
+
+<!-- TABLES:2d-register-tiling:START -->
+| kernel | size | ms | TFLOPS | % of cuBLAS | max_rel_err |
+|---|---:|---:|---:|---:|---:|
+| `2d-register-tiling` | 4096 | 11.1795 | 12.3 | 1.7% | 2.525e-03 |
+| `2d-register-tiling` | 8192 | 89.6589 | 12.3 | 1.8% | 2.426e-03 |
+| `cublas` | 4096 | 0.1923 | 714.6 | 100.0% | 2.525e-03 |
+| `cublas` | 8192 | 1.6047 | 685.2 | 100.0% | 2.426e-03 |
+
+**Nsight Compute: how busy** (% of peak)
+
+| kernel | size | SM | Tensor pipe | Memory | DRAM | L2 hit | Occupancy | FLOP / DRAM byte |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `2d-register-tiling` | 4096 | 72.8 | 0.6 | 91.6 | 7.3 | 83.4 | 55.3 | 51 |
+| `2d-register-tiling` | 8192 | 72.0 | 0.6 | 90.7 | 23.1 | 62.6 | 56.0 | 16 |
+| `cublas` | 4096 | 90.1 | 94.9 | 69.7 | 30.4 | 72.5 | 14.6 | 767 |
+| `cublas` | 8192 | 93.3 | 96.9 | 94.4 | 31.9 | 68.7 | 14.8 | 741 |
+
+**Nsight Compute: launch and stalls**
+
+| kernel | size | time (µs) | SM clock (MHz) | regs/thread | smem/block (KB) | grid × block | top 3 stalls (warps per issued instr) |
+|---|---:|---:|---:|---:|---:|---|---|
+| `2d-register-tiling` | 4096 | 11020.9 | 1994 | 54 | 2 | 65536 × 64 | not_selected 2.9, long_scoreboard 2.3, short_scoreboard 1.5 |
+| `2d-register-tiling` | 8192 | 88966.3 | 1994 | 54 | 2 | 262144 × 64 | long_scoreboard 3.5, not_selected 2.5, short_scoreboard 1.5 |
+| `cublas` | 4096 | 175.6 | 1607 | 168 | 208 | 132 × 384 | barrier 6.0, long_scoreboard 3.8, gmma 3.6 |
+| `cublas` | 8192 | 1387.0 | 1596 | 168 | 184 | 132 × 384 | gmma 4.8, long_scoreboard 2.7, mio_throttle 2.0 |
+<!-- TABLES:2d-register-tiling:END -->
+
+**Why:** No faster than Kernel 4: 12.3 TFLOPS at both sizes (Kernel 4: 12.4 / 12.5), and % of cuBLAS is the same (1.7% / 1.8%). A 2×2 tile does 4 FMAs for 4 shared-memory loads. That is about the same as Kernel 4 (4 FMAs for 5 loads), and the 16×16 block tile is unchanged, so global/L2 traffic per FLOP is also unchanged (FLOP per DRAM byte 51 / 16, same as before).
+- Still bound by L1/shared memory: Memory is at 91% of peak and SM at 72%. The top stalls are `long_scoreboard` (waiting on global loads, 2.3–3.5) and `short_scoreboard` (waiting on shared memory, 1.5).
+- Not the limit: DRAM (7–23%) and Tensor Cores (0.6%, all FP32 FMA). Occupancy is 55% (54 regs/thread, 2-warp blocks).
+
+**Next:** the thread tile has to get much bigger before register tiling pays off. Use 8×8 outputs per thread (16 shared loads feed 64 FMAs) inside a 64×64 or 128×128 block tile with 256 threads, so each global load is also reused more. Store A transposed in shared memory so a thread's 8 A values are contiguous (`float4` loads), and load global memory with 128-bit vector loads.
+
+---
+
+## Kernel 6: `2d-register-tiling-8x8`
+
+**Code:** [kernels/2d-register-tiling-8x8.cu](kernels/2d-register-tiling-8x8.cu)
+
+![2d-register-tiling-8x8](plots/2d-register-tiling-8x8.png)
+
+<!-- TABLES:2d-register-tiling-8x8:START -->
+| kernel | size | ms | TFLOPS | % of cuBLAS | max_rel_err |
+|---|---:|---:|---:|---:|---:|
+| `2d-register-tiling-8x8` | 4096 | 3.1050 | 44.3 | 6.0% | 2.525e-03 |
+| `2d-register-tiling-8x8` | 8192 | 24.3191 | 45.2 | 6.4% | 2.426e-03 |
+| `cublas` | 4096 | 0.1856 | 740.4 | 100.0% | 2.525e-03 |
+| `cublas` | 8192 | 1.5562 | 706.5 | 100.0% | 2.426e-03 |
+
+**Nsight Compute: how busy** (% of peak)
+
+| kernel | size | SM | Tensor pipe | Memory | DRAM | L2 hit | Occupancy | FLOP / DRAM byte |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `2d-register-tiling-8x8` | 4096 | 74.5 | 0.0 | 63.9 | 2.0 | 87.2 | 24.2 | 683 |
+| `2d-register-tiling-8x8` | 8192 | 75.5 | 0.0 | 64.7 | 6.5 | 60.2 | 24.8 | 210 |
+| `cublas` | 4096 | 90.0 | 94.8 | 69.6 | 30.5 | 74.0 | 14.6 | 768 |
+| `cublas` | 8192 | 93.5 | 96.9 | 94.7 | 29.9 | 71.7 | 14.8 | 796 |
+
+**Nsight Compute: launch and stalls**
+
+| kernel | size | time (µs) | SM clock (MHz) | regs/thread | smem/block (KB) | grid × block | top 3 stalls (warps per issued instr) |
+|---|---:|---:|---:|---:|---:|---|---|
+| `2d-register-tiling-8x8` | 4096 | 3054.1 | 1994 | 123 | 16 | 1024 × 256 | not_selected 2.0, selected 1.0, barrier 0.6 |
+| `2d-register-tiling-8x8` | 8192 | 24102.3 | 1995 | 123 | 16 | 4096 × 256 | not_selected 2.2, selected 1.0, dispatch_stall 0.5 |
+| `cublas` | 4096 | 175.0 | 1613 | 168 | 208 | 132 × 384 | barrier 6.0, long_scoreboard 3.9, gmma 3.5 |
+| `cublas` | 8192 | 1375.3 | 1606 | 168 | 184 | 132 × 384 | gmma 4.8, long_scoreboard 2.7, mio_throttle 2.0 |
+<!-- TABLES:2d-register-tiling-8x8:END -->
+
+**Why:** **3.6× faster** than Kernel 5 (44.3 / 45.2 TFLOPS against 12.3), now 6.0% / 6.4% of cuBLAS. Shared memory is no longer the wall: Memory dropped from 91% to 64%, and the old `short_scoreboard` / `long_scoreboard` stalls are gone. The top stalls are now `not_selected` and `selected`. That means warps are ready and the scheduler is simply busy issuing instructions, so the kernel is compute (issue) bound.
+- The FP32 ceiling: H100 FP32 FMA peak is about 67 TFLOPS (132 SMs × 128 lanes × 2 × ~1.98 GHz), so 45 TFLOPS is about 67% of it. FP32 CUDA cores cannot get much closer to cuBLAS (~720 TFLOPS), which runs on Tensor Cores (Tensor pipe 95–97% for cuBLAS, 0.0% here).
+- Not the limit: DRAM (2–6.5%; FLOP per DRAM byte 683 / 210, up from 51 / 16). Occupancy is 24% (123 regs/thread × 256 threads → 2 blocks/SM), which is enough here because each warp has 64 independent FMAs.
+
+**Next:** move the math to Tensor Cores. Use `mma.sync` (or WMMA) on BF16 tiles, with FP32 accumulate in registers, then on Hopper `wgmma` with TMA loads and a multi-stage shared-memory pipeline. More FP32 tuning (double buffering, bigger tiles) can only gain up to the ~67 TFLOPS FP32 ceiling.
