@@ -12,7 +12,7 @@ Write BF16 GEMM kernels for the H100 step by step, from a naive kernel up to cuB
 - main number = **% of cuBLAS**, timed in the same run.
 - Nsight Compute runs with `--clock-control none` (clock locking is not allowed on Modal), so ncu times are not the official times.
 
-
+> **Benchmark Note:** All benchmarks run on NVIDIA H100 SXM GPUs via [Modal](https://modal.com). Since benchmarking sessions may use different GPU instances, absolute performance can vary slightly between runs. Each kernel is benchmarked against cuBLAS on the same instance, making relative performance a more reliable metric for comparison.
 ---
 
 ## The standard, `cuBLAS`
