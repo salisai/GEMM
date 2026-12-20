@@ -48,14 +48,6 @@ max_rel_err (maximum relative error): the biggest mistake in the output, compare
 | `cublas` | 8192 | 93.2 | 97.0 | 94.4 | 29.8 | 72.1 | 14.8 | 792 |
 
 
-**Nsight Compute: launch and stalls**
-
-| kernel | size | time (µs) | SM clock (MHz) | regs/thread | smem/block (KB) | grid × block | top 3 stalls (warps per issued instr) |
-|---|---:|---:|---:|---:|---:|---|---|
-| `cublas` | 4096 | 176.3 | 1606 | 168 | 208 | 132 × 384 | barrier 6.0, gmma 3.7, long_scoreboard 3.7 |
-| `cublas` | 8192 | 1390.0 | 1594 | 168 | 184 | 132 × 384 | gmma 4.8, long_scoreboard 2.7, mio_throttle 2.0 |
-<!-- TABLES:cublas:END -->
-
 **Why:**
 - **Compute-bound.** The Tensor pipe is busy 95–97% of the time. The kernel does about 780 FLOP per DRAM byte, while the H100 only needs about 295 to be compute-bound. DRAM is only 30% busy.
 - **Persistent kernel.** There are 132 blocks, one per SM, and each loops over many output tiles. Each block has 384 threads, which is 3 warpgroups: one loads data with TMA, and two compute with WGMMA. Each block fills about 200 KB of shared memory, so occupancy is low (15%). That is normal for this design.
@@ -87,13 +79,6 @@ This time the cublas give different TFLOPs because of different machine usage on
 | `naive` | 4096 | 54.6 | 0.0 | 54.6 | 2.1 | 64.1 | 100.0 | 64 |
 | `naive` | 8192 | 55.5 | 0.0 | 55.5 | 4.4 | 49.0 | 99.9 | 32 |
 
-**Nsight Compute: launch and stalls**
-
-| kernel | size | time (µs) | SM clock (MHz) | regs/thread | smem/block (KB) | grid × block | top 3 stalls (warps per issued instr) |
-|---|---:|---:|---:|---:|---:|---|---|
-| `naive` | 4096 | 29903.8 | 1995 | 25 | 0 | 16384 × 1024 | long_scoreboard 17.2, not_selected 3.8, wait 2.2 |
-| `naive` | 8192 | 235180.2 | 1995 | 25 | 0 | 65536 × 1024 | long_scoreboard 16.8, not_selected 3.4, lg_throttle 2.5 |
-<!-- TABLES:naive:END -->
 
 --- 
 
@@ -149,17 +134,6 @@ A faster card speeds up both, so the ratio stays almost the same:
 | `cublas` | 4096 | 90.1 | 94.7 | 69.7 | 30.4 | 73.3 | 14.6 | 768 |
 | `cublas` | 8192 | 93.4 | 96.9 | 94.6 | 29.5 | 70.9 | 14.8 | 796 |
 
-**Nsight Compute: launch and stalls**
-
-| kernel | size | time (µs) | SM clock (MHz) | regs/thread | smem/block (KB) | grid × block | top 3 stalls (warps per issued instr) |
-|---|---:|---:|---:|---:|---:|---|---|
-| `tiled` | 4096 | 16382.9 | 1995 | 32 | 2 | 65536 × 256 | mio_throttle 11.0, long_scoreboard 7.7, barrier 4.3 |
-| `tiled` | 8192 | 131247.3 | 1994 | 32 | 2 | 262144 × 256 | mio_throttle 10.0, long_scoreboard 9.1, barrier 4.8 |
-| `cublas` | 4096 | 175.6 | 1606 | 168 | 208 | 132 × 384 | barrier 6.0, long_scoreboard 3.8, gmma 3.7 |
-| `cublas` | 8192 | 1394.7 | 1585 | 168 | 184 | 132 × 384 | gmma 4.8, long_scoreboard 2.8, mio_throttle 2.0 |
-
-<!-- TABLES:tiled:END -->
-
 **Why:** _the bottleneck now, using the tables above._
 
 ## Kernel 3: `Horizental Register Tiling`
@@ -192,15 +166,6 @@ of registers into GEMM; it is the introduction of multiple register-held outputs
 | `cublas` | 4096 | 90.2 | 94.8 | 69.8 | 30.9 | 71.1 | 14.6 | 766 |
 | `cublas` | 8192 | 93.7 | 97.0 | 94.9 | 30.2 | 70.1 | 14.8 | 796 |
 
-**Nsight Compute: launch and stalls**
-
-| kernel | size | time (µs) | SM clock (MHz) | regs/thread | smem/block (KB) | grid × block | top 3 stalls (warps per issued instr) |
-|---|---:|---:|---:|---:|---:|---|---|
-| `register_tiled` | 4096 | 23121.2 | 1995 | 40 | 2 | 65536 × 64 | mio_throttle 25.9, short_scoreboard 14.9, long_scoreboard 10.1 |
-| `register_tiled` | 8192 | 184299.3 | 1995 | 40 | 2 | 262144 × 64 | mio_throttle 25.9, short_scoreboard 15.0, long_scoreboard 10.7 |
-| `cublas` | 4096 | 173.4 | 1625 | 168 | 208 | 132 × 384 | barrier 6.0, long_scoreboard 3.7, gmma 3.7 |
-| `cublas` | 8192 | 1363.0 | 1617 | 168 | 184 | 132 × 384 | gmma 4.8, long_scoreboard 2.7, mio_throttle 2.0 |
-<!-- TABLES:register_tiled:END -->
 
 **Re-run (slower than `tiled`, so run twice):** 23.48 ms / 185.71 ms, again 5.8 / 5.9 TFLOPS and 0.8% of cuBLAS, with the same ncu numbers. Files: [results/register_tiled_20261216-114150.csv](results/register_tiled_20261216-114150.csv), [plots/register_tiled_20261216-114150.png](plots/register_tiled_20261216-114150.png).
 
@@ -255,15 +220,6 @@ Extra ncu counters for this day only, to explain the gap (4096, one call). The L
 | `cublas` | 4096 | 90.0 | 95.0 | 69.6 | 30.5 | 72.6 | 14.6 | 769 |
 | `cublas` | 8192 | 93.2 | 97.0 | 94.4 | 30.5 | 70.6 | 14.8 | 786 |
 
-**Nsight Compute: launch and stalls**
-
-| kernel | size | time (µs) | SM clock (MHz) | regs/thread | smem/block (KB) | grid × block | top 3 stalls (warps per issued instr) |
-|---|---:|---:|---:|---:|---:|---|---|
-| `register_tiled_coalesing` | 4096 | 10922.1 | 1994 | 48 | 2 | 65536 × 64 | short_scoreboard 6.5, mio_throttle 4.3, long_scoreboard 4.1 |
-| `register_tiled_coalesing` | 8192 | 87373.1 | 1991 | 48 | 2 | 262144 × 64 | short_scoreboard 6.4, long_scoreboard 5.4, mio_throttle 3.6 |
-| `cublas` | 4096 | 174.6 | 1618 | 168 | 208 | 132 × 384 | barrier 6.0, gmma 3.7, long_scoreboard 3.7 |
-| `cublas` | 8192 | 1367.4 | 1620 | 168 | 184 | 132 × 384 | gmma 4.8, long_scoreboard 2.7, mio_throttle 2.0 |
-<!-- TABLES:register_tiled_coalesing:END -->
 
 **Warm-up check (not a pipeline run, nothing recorded):** all three kernels ran in one job with ~3 s of warm-up each, then 6 timing rounds at 4096: `tiled` **16.514 ms (8.32 TFLOPS)**, `register_tiled` **23.300 ms (5.90)**, `register_tiled_coalesing` **11.006 ms (12.49)**, with every round within 0.1%. Same as the official numbers.
 
@@ -318,13 +274,6 @@ Extra ncu counters (4096, one call), the same as for Kernel 3:
 
 **Nsight Compute: launch and stalls**
 
-| kernel | size | time (µs) | SM clock (MHz) | regs/thread | smem/block (KB) | grid × block | top 3 stalls (warps per issued instr) |
-|---|---:|---:|---:|---:|---:|---|---|
-| `2d-register-tiling` | 4096 | 11020.9 | 1994 | 54 | 2 | 65536 × 64 | not_selected 2.9, long_scoreboard 2.3, short_scoreboard 1.5 |
-| `2d-register-tiling` | 8192 | 88966.3 | 1994 | 54 | 2 | 262144 × 64 | long_scoreboard 3.5, not_selected 2.5, short_scoreboard 1.5 |
-| `cublas` | 4096 | 175.6 | 1607 | 168 | 208 | 132 × 384 | barrier 6.0, long_scoreboard 3.8, gmma 3.6 |
-| `cublas` | 8192 | 1387.0 | 1596 | 168 | 184 | 132 × 384 | gmma 4.8, long_scoreboard 2.7, mio_throttle 2.0 |
-<!-- TABLES:2d-register-tiling:END -->
 
 **Why:** No faster than Kernel 4: 12.3 TFLOPS at both sizes (Kernel 4: 12.4 / 12.5), and % of cuBLAS is the same (1.7% / 1.8%). A 2×2 tile does 4 FMAs for 4 shared-memory loads. That is about the same as Kernel 4 (4 FMAs for 5 loads), and the 16×16 block tile is unchanged, so global/L2 traffic per FLOP is also unchanged (FLOP per DRAM byte 51 / 16, same as before).
 - Still bound by L1/shared memory: Memory is at 91% of peak and SM at 72%. The top stalls are `long_scoreboard` (waiting on global loads, 2.3–3.5) and `short_scoreboard` (waiting on shared memory, 1.5).
@@ -357,15 +306,6 @@ Extra ncu counters (4096, one call), the same as for Kernel 3:
 | `cublas` | 4096 | 90.0 | 94.8 | 69.6 | 30.5 | 74.0 | 14.6 | 768 |
 | `cublas` | 8192 | 93.5 | 96.9 | 94.7 | 29.9 | 71.7 | 14.8 | 796 |
 
-**Nsight Compute: launch and stalls**
-
-| kernel | size | time (µs) | SM clock (MHz) | regs/thread | smem/block (KB) | grid × block | top 3 stalls (warps per issued instr) |
-|---|---:|---:|---:|---:|---:|---|---|
-| `2d-register-tiling-8x8` | 4096 | 3054.1 | 1994 | 123 | 16 | 1024 × 256 | not_selected 2.0, selected 1.0, barrier 0.6 |
-| `2d-register-tiling-8x8` | 8192 | 24102.3 | 1995 | 123 | 16 | 4096 × 256 | not_selected 2.2, selected 1.0, dispatch_stall 0.5 |
-| `cublas` | 4096 | 175.0 | 1613 | 168 | 208 | 132 × 384 | barrier 6.0, long_scoreboard 3.9, gmma 3.5 |
-| `cublas` | 8192 | 1375.3 | 1606 | 168 | 184 | 132 × 384 | gmma 4.8, long_scoreboard 2.7, mio_throttle 2.0 |
-<!-- TABLES:2d-register-tiling-8x8:END -->
 
 **Why:** **3.6× faster** than Kernel 5 (44.3 / 45.2 TFLOPS against 12.3), now 6.0% / 6.4% of cuBLAS. Shared memory is no longer the wall: Memory dropped from 91% to 64%, and the old `short_scoreboard` / `long_scoreboard` stalls are gone. The top stalls are now `not_selected` and `selected`. That means warps are ready and the scheduler is simply busy issuing instructions, so the kernel is compute (issue) bound.
 - The FP32 ceiling: H100 FP32 FMA peak is about 67 TFLOPS (132 SMs × 128 lanes × 2 × ~1.98 GHz), so 45 TFLOPS is about 67% of it. FP32 CUDA cores cannot get much closer to cuBLAS (~720 TFLOPS), which runs on Tensor Cores (Tensor pipe 95–97% for cuBLAS, 0.0% here).
