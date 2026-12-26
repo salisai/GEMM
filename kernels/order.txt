@@ -7,3 +7,4 @@ register_tiled
 register_tiled_coalesing
 2d-register-tiling
 2d-register-tiling-8x8
+tensor-core-1

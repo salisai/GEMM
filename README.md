@@ -312,3 +312,28 @@ Extra ncu counters (4096, one call), the same as for Kernel 3:
 - Not the limit: DRAM (2–6.5%; FLOP per DRAM byte 683 / 210, up from 51 / 16). Occupancy is 24% (123 regs/thread × 256 threads → 2 blocks/SM), which is enough here because each warp has 64 independent FMAs.
 
 **Next:** move the math to Tensor Cores. Use `mma.sync` (or WMMA) on BF16 tiles, with FP32 accumulate in registers, then on Hopper `wgmma` with TMA loads and a multi-stage shared-memory pipeline. More FP32 tuning (double buffering, bigger tiles) can only gain up to the ~67 TFLOPS FP32 ceiling.
+
+---
+
+## Kernel 7: `tensor-core-1`   (2026-12-26)
+
+**Idea:** First Tensor Core kernel. One warp (32 threads) computes one **16×16 tile** of C with WMMA: for each step of 16 along K it loads a 16×16 tile of A and of B straight from global memory into fragments, and `mma_sync` adds the product to an FP32 accumulator. One `mma_sync` does 16³ = 4096 multiply-adds.
+
+**Code:** [kernels/tensor-core-1.cu](kernels/tensor-core-1.cu)
+
+![tensor-core-1](plots/tensor-core-1.png)
+
+<!-- TABLES:tensor-core-1:START -->
+| kernel | size | ms | TFLOPS | % of cuBLAS | max_rel_err |
+|---|---:|---:|---:|---:|---:|
+| `tensor-core-1` | 4096 | 4.9387 | 27.8 | 3.9% | 2.525e-03 |
+| `tensor-core-1` | 8192 | 37.6346 | 29.2 | 4.3% | 2.426e-03 |
+| `cublas` | 4096 | 0.1908 | 720.1 | 100.0% | 2.525e-03 |
+| `cublas` | 8192 | 1.6212 | 678.2 | 100.0% | 2.426e-03 |
+<!-- TABLES:tensor-core-1:END -->
+
+**Why:** **Slower than Kernel 6** (27.8 / 29.2 TFLOPS against 44.3 / 45.2). This was surprising, so it was run again: 27.8 / 29.5 TFLOPS, the same result.
+- Likely reason: data reuse. Every `mma_sync` loads 512 B of A and 512 B of B from global memory for 8192 FLOP, so **8 FLOP per loaded byte**. Kernel 6 uses a 128×128 block tile and gets 64. At 29 TFLOPS this kernel already loads about 3.6 TB/s, so the Tensor Cores are probably waiting for data.
+- Not confirmed by a profile: Nsight Compute failed on Modal in this run (`LibraryNotLoaded`, also for cuBLAS), so there are no ncu tables here.
+
+**Next:** keep the Tensor Cores but reuse each load more: a bigger block tile (for example 128×128) in shared memory, with several warps loading their fragments from it.
